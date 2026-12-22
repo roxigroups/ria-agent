@@ -10,6 +10,7 @@ import { Link } from "../utils/router.jsx";
 import { Icon } from "./Icon.jsx";
 
 const COMPANY_LINKS = [
+  ["Agents", "/agents"],
   ["Industries", "/industries"],
   ["Platform", "/platform"],
   ["Solutions", "/solutions"],

@@ -5013,10 +5013,57 @@ option {
     .vs > div,
     .reports > div,
     .arch li,
-    .desks > section {
+    .desks > section,
+    .agent-btn {
       animation: enter linear both;
       animation-timeline: view();
       animation-range: entry 0% entry 35%;
     }
+  }
+}
+
+.agents-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.agent-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  padding: clamp(24px, 3vw, 36px);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    transform 0.2s,
+    border-color 0.2s;
+}
+.agent-btn:hover {
+  transform: translateY(-2px);
+  border-color: var(--teal);
+}
+.agent-btn-body {
+  display: grid;
+  gap: 8px;
+  flex: 1;
+}
+.agent-btn-body strong {
+  font-size: clamp(1.3rem, 2vw, 1.65rem);
+  letter-spacing: -0.02em;
+}
+.agent-btn-body span {
+  color: var(--body);
+  line-height: 1.55;
+}
+.agent-btn .btn {
+  margin-top: auto;
+}
+@media (max-width: 720px) {
+  .agents-grid {
+    grid-template-columns: 1fr;
   }
 }

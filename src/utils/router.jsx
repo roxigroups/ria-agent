@@ -5,6 +5,7 @@ import { PRODUCTS, getProductPath } from "../data/products.js";
 const ALL_ROUTES = [
   ...NAV_ITEMS.map((item) => item.href),
   "/demo",
+  "/agents",
   "/pricing",
   "/privacy",
   ...PRODUCTS.map((p) => getProductPath(p.slug)),

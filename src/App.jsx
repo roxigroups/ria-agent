@@ -8,6 +8,7 @@ import { Footer } from "./components/Footer.jsx";
 import { Header } from "./components/Header.jsx";
 import { RiaChatWidget } from "./components/RiaChatWidget.jsx";
 import { AboutPage } from "./pages/AboutPage.jsx";
+import { AgentsPage } from "./pages/AgentsPage.jsx";
 import { ContactPage } from "./pages/ContactPage.jsx";
 import { DemoPage } from "./pages/DemoPage.jsx";
 import { GlobalPage } from "./pages/GlobalPage.jsx";
@@ -36,6 +37,7 @@ const STATIC_ROUTES = {
   "/partners": PartnersPage,
   "/resources": ResourcesPage,
   "/about": AboutPage,
+  "/agents": AgentsPage,
   "/contact": ContactPage,
   "/demo": DemoPage,
   "/pricing": PricingPage,
