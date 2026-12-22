@@ -1,9 +1,9 @@
-import { getProductBySlug, getProductPath } from "../data/products.js";
-import { Link } from "../utils/router.jsx";
+import { getProductBySlug } from "../data/products.js";
 import { CallToAction, PageHero, SectionHead } from "../components/Buttons.jsx";
 import { Icon } from "../components/Icon.jsx";
 
 const COLLECTION_AGENT_URL = "https://riaaiagent.cc/";
+const MARKETING_AGENT_URL = "/agents/marketing-agent";
 
 export function AgentsPage() {
   const collection = getProductBySlug("collection-intelligence");
@@ -38,10 +38,7 @@ export function AgentsPage() {
               </span>
             </a>
 
-            <Link
-              href={getProductPath("marketing-intelligence")}
-              className="agent-btn glow"
-            >
+            <a href={MARKETING_AGENT_URL} className="agent-btn glow">
               <span className="pico">
                 <Icon name="marketing" size={28} />
               </span>
@@ -49,11 +46,11 @@ export function AgentsPage() {
                 <strong>Marketing Agent</strong>
                 <span>{marketing.summary}</span>
               </span>
-              <span className="btn line">
-                Explore Marketing Agent
+              <span className="btn solid">
+                Launch Marketing Agent
                 <Icon name="arrow" size={18} />
               </span>
-            </Link>
+            </a>
           </div>
         </div>
       </section>
