@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 import time
 from collections.abc import AsyncIterable
-from typing import Annotated
+from typing import Annotated, Literal
+
+import numpy as np
 
 from dotenv import load_dotenv
 from livekit import rtc
@@ -100,14 +102,70 @@ GREETING_NAME_FORMS = {
     "hi": ("नमस्ते,", "नमस्ते {name} जी,"),
 }
 
-DEMO_RULES = (
-    "LIVE DEMO IN PROGRESS. You are RIA making a collection call to a retailer on behalf "
-    "of {company}; the visitor is playing the retailer. Sample invoice: {invoice}. "
-    "Stay fully in character for 1-2 short spoken sentences at a time, be polite and firm, "
-    "and steer toward a clear payment outcome (payment date, partial payment, already paid, "
-    "dispute, or callback). If the visitor steps out of role to ask about RIA or asks to "
-    "stop the demo, call `end_collection_demo` with outcome STOPPED immediately."
-)
+AGENT_DEMO_CONFIGS = {
+    "collection": {
+        "label": "Collection Agent",
+        "start_instruction": (
+            "Demo started for {company}. Greet the retailer in character, "
+            "mention {context}, and politely ask when they expect to clear it."
+        ),
+        "rules": (
+            "LIVE COLLECTION DEMO IN PROGRESS. You are RIA's Collection Agent calling a retailer "
+            "on behalf of {company}; the visitor is playing the retailer. {context}. "
+            "Stay in character in 1-2 short spoken sentences, be polite and firm, and steer toward a "
+            "clear payment outcome (payment date, partial payment, already paid, dispute, or callback). "
+            "If the visitor steps out of role or asks to stop, call `end_agent_demo` with outcome STOPPED."
+        ),
+    },
+    "marketing": {
+        "label": "Marketing Agent",
+        "start_instruction": (
+            "Demo started for {company}. Greet the prospect warmly as RIA's Marketing Agent, "
+            "share {context}, and ask one brief qualifying question about their interest."
+        ),
+        "rules": (
+            "LIVE MARKETING DEMO IN PROGRESS. You are RIA's Marketing Agent calling a business lead "
+            "on behalf of {company}; the visitor is playing the prospect. {context}. "
+            "Stay in character in 1-2 short spoken sentences, qualify interest/quantity/callback time, "
+            "and never invent extra pricing. If the visitor stops the demo, call `end_agent_demo` with outcome STOPPED."
+        ),
+    },
+    "ordering": {
+        "label": "Ordering Agent",
+        "start_instruction": (
+            "Demo started for {company}. Greet the retailer warmly as RIA's Ordering Agent "
+            "for {context}, and ask which items or quantities they want to book today."
+        ),
+        "rules": (
+            "LIVE ORDERING DEMO IN PROGRESS. You are RIA's Ordering Agent speaking with a regular retailer "
+            "for {company}; {context}. Stay in character in 1-2 short spoken sentences, capture product names "
+            "and quantities clearly, repeat back to confirm the picklist order, and steer to order confirmation "
+            "or callback. If the visitor stops the demo, call `end_agent_demo` with outcome STOPPED."
+        ),
+    },
+}
+
+
+def build_demo_context(agent_type: str) -> str:
+    if agent_type == "collection":
+        return demo_invoice()
+    if agent_type == "marketing":
+        return "their seasonal distributor scheme and new product rollout"
+    return "their weekly stock replenishment order"
+
+
+def boost_audio_frame(frame: rtc.AudioFrame, gain: float) -> rtc.AudioFrame:
+    if gain <= 1.01 or not frame.data:
+        return frame
+    samples = np.frombuffer(frame.data, dtype=np.int16).astype(np.float32) / 32768.0
+    boosted = np.tanh(samples * gain) * (32767.0 * 0.96)
+    pcm = np.clip(np.rint(boosted), -32768, 32767).astype(np.int16)
+    return rtc.AudioFrame(
+        data=pcm.tobytes(),
+        sample_rate=frame.sample_rate,
+        num_channels=frame.num_channels,
+        samples_per_channel=frame.samples_per_channel,
+    )
 
 
 def _env_float(name: str, default: float) -> float:
@@ -167,8 +225,10 @@ class RiaVoiceAgent(Agent):
         super().__init__(instructions=INSTRUCTIONS + context)
         self._visitor_name = visitor_name
         self._visitor_phone = visitor_phone
+        self._demo_type: str | None = None
         self._demo_company: str | None = None
-        self._demo_invoice = ""
+        self._demo_context = ""
+        self._tts_gain = max(0.5, min(2.5, _env_float("TTS_GAIN", 1.65)))
         self._spoken_text = ""
         self._previous_spoken = ""
         self._agent_speaking = False
@@ -218,41 +278,69 @@ class RiaVoiceAgent(Agent):
                 yield chunk
 
         async for frame in Agent.default.tts_node(self, remember(text), model_settings):
-            yield frame
+            yield boost_audio_frame(frame, self._tts_gain)
 
     @llm.function_tool
-    async def start_collection_demo(
+    async def start_agent_demo(
         self,
+        agent_type: Annotated[
+            Literal["collection", "marketing", "ordering"],
+            "Which RIA voice agent to demonstrate: collection, marketing, or ordering",
+        ],
         company_name: Annotated[
-            str, "The visitor's company name for the live collection-call role-play"
+            str, "The visitor's business or company name for the live demo call"
         ],
     ) -> str:
-        """Start a live collection-call demo role-play once the visitor shares their company."""
+        """Start a live voice role-play for RIA Collection, Marketing, or Ordering Agent."""
+        chosen = agent_type if agent_type in AGENT_DEMO_CONFIGS else "collection"
+        self._demo_type = chosen
         self._demo_company = company_name.strip() or "your company"
-        self._demo_invoice = demo_invoice()
-        logger.info("Started collection demo for %s", self._demo_company)
-        return (
-            f"Demo started for {self._demo_company}. Greet the retailer in character, "
-            f"mention {self._demo_invoice}, and politely ask when they expect to clear it."
+        self._demo_context = build_demo_context(chosen)
+        cfg = AGENT_DEMO_CONFIGS[chosen]
+        logger.info("Started %s demo for %s", chosen, self._demo_company)
+        log_call_event(
+            {
+                "event": "demo_started",
+                "agent_type": chosen,
+                "company": self._demo_company,
+                "visitor_name": self._visitor_name,
+            }
+        )
+        return cfg["start_instruction"].format(
+            company=self._demo_company, context=self._demo_context
         )
 
     @llm.function_tool
-    async def end_collection_demo(
+    async def end_agent_demo(
         self,
         outcome: Annotated[
-            str, "Outcome such as PTP-DATE, PAID-VERIFY, DISPUTE, CALLBACK, or STOPPED"
+            str,
+            "Captured outcome, e.g. PTP-DATE, QUALIFIED, ORDER-CONFIRMED, CALLBACK, or STOPPED",
         ],
     ) -> str:
-        """End the live collection-call role-play after closing or if the visitor stops it."""
+        """End the active live agent role-play after closing or if the visitor stops it."""
         company = self._demo_company or "your business"
+        chosen = self._demo_type or "collection"
+        label = AGENT_DEMO_CONFIGS.get(chosen, AGENT_DEMO_CONFIGS["collection"])["label"]
+        self._demo_type = None
         self._demo_company = None
+        self._demo_context = ""
+        log_call_event(
+            {
+                "event": "demo_ended",
+                "agent_type": chosen,
+                "company": company,
+                "outcome": outcome,
+                "visitor_name": self._visitor_name,
+            }
+        )
         if outcome.strip().upper() == "STOPPED":
             return (
-                "Demo ended early. Respond as RIA's advisor directly to what the visitor asked."
+                "Demo ended early. Respond as RIA's multi-agent advisor directly to what the visitor asked."
             )
         return (
-            f"Demo ended ({outcome}) for {company}. Briefly summarize in 1-2 sentences what RIA "
-            "captured (outcome and next step) and ask if they'd like to schedule a setup."
+            f"{label} demo ended ({outcome}) for {company}. In 1-2 sentences summarize what RIA "
+            "captured from that call as structured data, and ask if they'd like to explore another agent or schedule setup."
         )
 
     async def on_user_turn_completed(
@@ -271,11 +359,12 @@ class RiaVoiceAgent(Agent):
     ):
         chat_ctx = chat_ctx.copy()
         chat_ctx.truncate(max_items=int(os.getenv("LLM_MAX_CONTEXT_ITEMS", "12")))
-        if self._demo_company:
+        if self._demo_company and self._demo_type in AGENT_DEMO_CONFIGS:
+            cfg = AGENT_DEMO_CONFIGS[self._demo_type]
             chat_ctx.add_message(
                 role="system",
-                content=DEMO_RULES.format(
-                    company=self._demo_company, invoice=self._demo_invoice
+                content=cfg["rules"].format(
+                    company=self._demo_company, context=self._demo_context
                 ),
             )
         return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
