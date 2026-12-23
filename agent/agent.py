@@ -328,5 +328,6 @@ if __name__ == "__main__":
             entrypoint_fnc=entrypoint,
             prewarm_fnc=prewarm,
             job_executor_type=JobExecutorType.THREAD,
+            port=int(os.getenv("WORKER_HTTP_PORT", "8082")),
         )
     )
