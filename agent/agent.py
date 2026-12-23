@@ -422,7 +422,7 @@ async def entrypoint(ctx: JobContext) -> None:
     agent = RiaVoiceAgent(visitor_name=visitor_name, visitor_phone=visitor_phone)
     tts_lang = os.getenv(
         "SMALLEST_TTS_LANGUAGE",
-        os.getenv("SMALLEST_NUMBER_LANGUAGE", "en"),
+        os.getenv("SMALLEST_NUMBER_LANGUAGE", "auto"),
     )
 
     session = AgentSession(
@@ -435,7 +435,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
         tts=smallestai.TTS(
             model=os.getenv("SMALLEST_TTS_MODEL", "lightning_v3.1_pro"),
-            voice_id=os.getenv("SMALLEST_TTS_VOICE_ID", "voice_mLYWPFWFVA"),
+            voice_id=os.getenv("SMALLEST_TTS_VOICE_ID", "mishka"),
             language=tts_lang,
             sample_rate=int(os.getenv("SMALLEST_TTS_SAMPLE_RATE", "24000")),
             speed=_env_float("SMALLEST_TTS_SPEED", 1.05),
