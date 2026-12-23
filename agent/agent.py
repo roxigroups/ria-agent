@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import time
 from collections.abc import AsyncIterable
@@ -35,10 +36,16 @@ logger = logging.getLogger("ria-voice-agent")
 logger.setLevel(logging.INFO)
 
 IST = timezone(timedelta(hours=5, minutes=30))
+LOG_DIR = Path(os.getenv("CALL_LOG_DIR", os.path.join(os.path.dirname(__file__), "logs")))
 
-STT_PROMPT = (
-    "Indian and global business voice conversation (English, Telugu, Hindi, and common ERP terms). "
-    "Common terms: RIA, Roxy, Tally, Zoho Books, Busy, WhatsApp, payment, invoice, due, collection, follow-up."
+# Keep Whisper prompt strictly to short domain keywords so noise never echoes prose
+STT_PROMPT = "RIA, Roxy, Tally, Zoho Books, Busy, WhatsApp."
+
+STT_PROMPT_LEAKS = (
+    "indian and global business voice conversation",
+    "common erp terms",
+    "common terms: ria, roxy, tally",
+    "ria, roxy, tally, zoho books, busy, whatsapp",
 )
 
 STT_HALLUCINATION_BLACKLIST = {
@@ -54,6 +61,38 @@ STT_HALLUCINATION_BLACKLIST = {
     "please subscribe",
     "you",
 }
+
+
+def is_stt_noise(text: str) -> bool:
+    clean = (text or "").strip()
+    if not clean or not re.search(r"[^\W_]", clean):
+        return True
+    lowered = clean.lower()
+    if any(leak in lowered for leak in STT_PROMPT_LEAKS):
+        return True
+    normalized = re.sub(r"[^\w\s]", "", lowered).strip()
+    return (
+        clean in STT_HALLUCINATION_BLACKLIST
+        or lowered in STT_HALLUCINATION_BLACKLIST
+        or normalized in STT_HALLUCINATION_BLACKLIST
+    )
+
+
+def _write_log_sync(record: dict) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    day = datetime.now(IST).strftime("%Y-%m-%d")
+    log_path = LOG_DIR / f"calls-{day}.jsonl"
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def log_call_event(record: dict) -> None:
+    record.setdefault("timestamp_ist", datetime.now(IST).isoformat())
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(asyncio.to_thread(_write_log_sync, record))
+    except RuntimeError:
+        _write_log_sync(record)
 
 GREETING_NAME_FORMS = {
     "en": ("Hi,", "Hi {name},"),
@@ -157,11 +196,17 @@ class RiaVoiceAgent(Agent):
                     stt.SpeechEventType.FINAL_TRANSCRIPT,
                 )
                 and ev.alternatives
-                and self._is_echo(ev.alternatives[0].text)
             ):
-                if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
-                    logger.info("Ignoring speaker echo: %r", ev.alternatives[0].text)
-                continue
+                transcript = ev.alternatives[0].text
+                if self._is_echo(transcript):
+                    if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT:
+                        logger.info("Ignoring speaker echo: %r", transcript)
+                    continue
+                if ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT and is_stt_noise(
+                    transcript
+                ):
+                    logger.info("Filtered STT noise/prompt leak: %r", transcript)
+                    continue
             yield ev
 
     async def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings):
@@ -214,16 +259,8 @@ class RiaVoiceAgent(Agent):
         self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage
     ) -> None:
         text = (new_message.text_content or "").strip()
-        if not re.search(r"[^\W_]", text):
-            raise StopResponse()
-
-        normalized = re.sub(r"[^\w\s]", "", text.lower()).strip()
-        if (
-            text in STT_HALLUCINATION_BLACKLIST
-            or text.lower() in STT_HALLUCINATION_BLACKLIST
-            or normalized in STT_HALLUCINATION_BLACKLIST
-        ):
-            logger.info("Dropped STT hallucination: %r", text)
+        if is_stt_noise(text):
+            logger.info("Dropped STT hallucination/noise: %r", text)
             raise StopResponse()
 
     def llm_node(
@@ -247,12 +284,15 @@ class RiaVoiceAgent(Agent):
 def make_stt(vad) -> openai.STT:
     model = os.getenv("OPENAI_STT_MODEL", "gpt-4o-mini-transcribe")
     lang = os.getenv("OPENAI_STT_LANGUAGE", "auto").strip().lower()
+    noise_mode = os.getenv("OPENAI_STT_NOISE_REDUCTION", "near_field").strip()
     kwargs: dict = {}
     if lang in ("auto", "none", "detect", ""):
         kwargs["detect_language"] = True
     else:
         kwargs["language"] = lang
         kwargs["detect_language"] = False
+    if noise_mode and noise_mode.lower() not in ("off", "none"):
+        kwargs["noise_reduction_type"] = noise_mode
 
     if model == "gpt-live-transcribe":
         return openai.STT(model=model, prompt=STT_PROMPT, vad=vad, **kwargs)
@@ -261,9 +301,9 @@ def make_stt(vad) -> openai.STT:
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load(
-        min_silence_duration=_env_float("VAD_MIN_SILENCE_DURATION", 0.5),
-        min_speech_duration=_env_float("VAD_MIN_SPEECH_DURATION", 0.3),
-        activation_threshold=_env_float("VAD_ACTIVATION_THRESHOLD", 0.65),
+        min_silence_duration=_env_float("VAD_MIN_SILENCE_DURATION", 0.65),
+        min_speech_duration=_env_float("VAD_MIN_SPEECH_DURATION", 0.35),
+        activation_threshold=_env_float("VAD_ACTIVATION_THRESHOLD", 0.78),
     )
 
 
@@ -278,7 +318,17 @@ async def entrypoint(ctx: JobContext) -> None:
         return
 
     visitor_name, visitor_phone = read_visitor(participant)
+    call_started_at = time.monotonic()
     logger.info("Visitor joined: %s (%s)", participant.identity, visitor_name or "anon")
+    log_call_event(
+        {
+            "event": "call_started",
+            "room": ctx.room.name,
+            "participant": participant.identity,
+            "visitor_name": visitor_name,
+            "visitor_phone": visitor_phone,
+        }
+    )
 
     agent = RiaVoiceAgent(visitor_name=visitor_name, visitor_phone=visitor_phone)
     tts_lang = os.getenv(
@@ -301,12 +351,57 @@ async def entrypoint(ctx: JobContext) -> None:
             sample_rate=int(os.getenv("SMALLEST_TTS_SAMPLE_RATE", "24000")),
             speed=_env_float("SMALLEST_TTS_SPEED", 1.05),
         ),
+        turn_detection="vad",
+        min_endpointing_delay=_env_float("ENDPOINTING_MIN_DELAY", 0.85),
+        max_endpointing_delay=_env_float("ENDPOINTING_MAX_DELAY", 3.5),
+        transcription_timeout=_env_float("TRANSCRIPTION_TIMEOUT", 2.5),
+        min_interruption_duration=_env_float("INTERRUPTION_MIN_DURATION", 0.55),
+        min_interruption_words=int(os.getenv("INTERRUPTION_MIN_WORDS", "2")),
+        false_interruption_timeout=_env_float("FALSE_INTERRUPTION_TIMEOUT", 2.0),
+        resume_false_interruption=True,
+        aec_warmup_duration=_env_float("AEC_WARMUP_DURATION", 0.5),
     )
 
     @session.on("agent_state_changed")
     def _on_state_changed(ev) -> None:
         new_state = getattr(ev, "new_state", str(ev))
         agent.set_agent_speaking(new_state == "speaking")
+
+    @session.on("conversation_item_added")
+    def _on_conversation_item(ev) -> None:
+        item = getattr(ev, "item", None)
+        role = getattr(item, "role", None)
+        text = (getattr(item, "text_content", "") or "").strip()
+        if role in ("user", "assistant") and text:
+            logger.info(
+                "CONVERSATION_TURN room=%s visitor=%s role=%s text=%s",
+                ctx.room.name,
+                visitor_name or participant.identity,
+                role,
+                text,
+            )
+            log_call_event(
+                {
+                    "event": "turn",
+                    "room": ctx.room.name,
+                    "visitor_name": visitor_name,
+                    "visitor_phone": visitor_phone,
+                    "role": role,
+                    "text": text,
+                }
+            )
+
+    @session.on("close")
+    def _on_close(_ev) -> None:
+        log_call_event(
+            {
+                "event": "call_ended",
+                "room": ctx.room.name,
+                "participant": participant.identity,
+                "visitor_name": visitor_name,
+                "duration_seconds": round(time.monotonic() - call_started_at, 1),
+            }
+        )
 
     await session.start(room=ctx.room, agent=agent)
 
@@ -328,6 +423,7 @@ if __name__ == "__main__":
             entrypoint_fnc=entrypoint,
             prewarm_fnc=prewarm,
             job_executor_type=JobExecutorType.THREAD,
+            num_idle_processes=int(os.getenv("NUM_IDLE_PROCESSES", "1")),
             port=int(os.getenv("WORKER_HTTP_PORT", "8082")),
         )
     )
