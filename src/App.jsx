@@ -6,7 +6,7 @@ import { AmbientBackground } from "./components/AmbientBackground.jsx";
 import { ArtObserver } from "./components/ArtObserver.jsx";
 import { Footer } from "./components/Footer.jsx";
 import { Header } from "./components/Header.jsx";
-import { RiaChatWidget } from "./components/RiaChatWidget.jsx";
+import { RiaVoiceCallModal } from "./components/RiaVoiceCallModal.jsx";
 import { AboutPage } from "./pages/AboutPage.jsx";
 import { AgentsPage } from "./pages/AgentsPage.jsx";
 import { ContactPage } from "./pages/ContactPage.jsx";
@@ -90,7 +90,7 @@ export function App() {
         )}
       </main>
       <Footer />
-      <RiaChatWidget />
+      <RiaVoiceCallModal />
     </>
   );
 }

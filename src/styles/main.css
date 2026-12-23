@@ -5067,3 +5067,559 @@ option {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Realtime Voice Call Popup & AI Agent Orb ---------- */
+.vcall-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 5, 20, 0.78);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  animation: vcallFadeIn 0.22s ease-out;
+}
+
+.vcall-modal {
+  position: relative;
+  width: min(460px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border-radius: 26px;
+  border: 1px solid rgba(143, 173, 255, 0.24);
+  background:
+    radial-gradient(circle at 50% 0%, rgba(36, 99, 255, 0.22), transparent 60%),
+    linear-gradient(180deg, rgba(12, 24, 68, 0.96), rgba(4, 10, 32, 0.98));
+  box-shadow:
+    0 28px 90px rgba(0, 4, 18, 0.75),
+    0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  color: var(--ink);
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
+}
+
+.vcall-modal.is-listening {
+  border-color: rgba(0, 220, 192, 0.45);
+  box-shadow:
+    0 28px 90px rgba(0, 4, 18, 0.75),
+    0 0 60px -16px rgba(0, 220, 192, 0.3);
+}
+
+.vcall-modal.is-speaking {
+  border-color: rgba(36, 99, 255, 0.55);
+  box-shadow:
+    0 28px 90px rgba(0, 4, 18, 0.75),
+    0 0 70px -14px rgba(36, 99, 255, 0.38);
+}
+
+.vcall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vcall-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.vcall-brand img {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid rgba(0, 220, 192, 0.45);
+  flex: none;
+}
+
+.vcall-brand strong {
+  display: block;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.vcall-brand span {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--teal);
+  letter-spacing: 0.01em;
+}
+
+.vcall-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vcall-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  background: rgba(143, 173, 255, 0.1);
+  border: 1px solid var(--line);
+  font-size: 0.84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--blue-d);
+}
+
+.vcall-timer i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+  box-shadow: 0 0 10px var(--teal);
+  animation: vcallLiveDot 1.6s ease-in-out infinite;
+}
+
+/* Pre-call Name & Phone Form */
+.vcall-form {
+  display: grid;
+  gap: 14px;
+  padding: 24px 24px 26px;
+}
+
+.vcall-form-orb {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  margin: 0 auto 2px;
+  border-radius: 50%;
+  padding: 3px;
+  background: linear-gradient(135deg, var(--teal), var(--blue));
+  box-shadow: 0 0 34px rgba(36, 99, 255, 0.45);
+}
+
+.vcall-form-orb img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.vcall-form h2 {
+  margin: 0;
+  text-align: center;
+  font-size: 1.45rem;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.vcall-form > p {
+  margin: -4px 0 4px;
+  text-align: center;
+  color: var(--body);
+  font-size: 0.94rem;
+  line-height: 1.45;
+}
+
+.vcall-phone-row {
+  display: grid;
+  grid-template-columns: minmax(114px, 128px) 1fr;
+  gap: 10px;
+}
+
+.vcall-phone-row select {
+  padding-inline: 10px;
+  text-overflow: ellipsis;
+}
+
+.vcall-phone-row select option {
+  background: var(--solid);
+  color: var(--ink);
+}
+
+.vcall-submit {
+  width: 100%;
+  justify-content: center;
+  gap: 9px;
+  min-height: 50px;
+  margin-top: 4px;
+}
+
+/* Active Call Circular AI Agent Orb Stage */
+.vcall-stage {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  padding: 24px 22px 26px;
+}
+
+.vcall-orb-box {
+  position: relative;
+  width: 248px;
+  height: 248px;
+  display: grid;
+  place-items: center;
+}
+
+.vcall-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.vcall-ring {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 1.5px solid rgba(163, 192, 255, 0.28);
+  opacity: 0;
+}
+
+.vcall-ring-1 {
+  width: 158px;
+  height: 158px;
+}
+
+.vcall-ring-2 {
+  width: 194px;
+  height: 194px;
+}
+
+.vcall-orbit {
+  position: absolute;
+  width: 152px;
+  height: 152px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 220deg,
+    rgba(0, 220, 192, 0.72) 300deg,
+    rgba(36, 99, 255, 0.9) 360deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 2px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    #000 calc(100% - 2px)
+  );
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+
+.vcall-orb {
+  position: relative;
+  z-index: 2;
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  padding: 4px;
+  background: linear-gradient(145deg, rgba(0, 220, 192, 0.85), rgba(36, 99, 255, 0.95));
+  box-shadow:
+    0 0 36px rgba(36, 99, 255, 0.48),
+    0 0 18px rgba(0, 220, 192, 0.25);
+  transition: transform 0.35s ease, box-shadow 0.35s ease, background 0.35s ease;
+}
+
+.vcall-orb img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  background: var(--night);
+}
+
+/* Orb State Animations */
+.vcall-orb-box.is-connecting .vcall-orb {
+  animation: vcallConnectPulse 1.5s ease-in-out infinite;
+}
+.vcall-orb-box.is-connecting .vcall-ring-1 {
+  opacity: 0.7;
+  animation: vcallRipple 1.8s ease-out infinite;
+}
+
+.vcall-orb-box.is-listening .vcall-orb {
+  background: linear-gradient(145deg, #00dcc0, #2463ff);
+  box-shadow:
+    0 0 42px rgba(0, 220, 192, 0.55),
+    0 0 22px rgba(36, 99, 255, 0.32);
+  animation: vcallListenBreathe 2.3s ease-in-out infinite;
+}
+.vcall-orb-box.is-listening .vcall-ring-1 {
+  border-color: rgba(0, 220, 192, 0.55);
+  animation: vcallRipple 2.2s ease-out infinite;
+}
+.vcall-orb-box.is-listening .vcall-ring-2 {
+  border-color: rgba(0, 220, 192, 0.32);
+  animation: vcallRipple 2.2s ease-out 0.95s infinite;
+}
+
+.vcall-orb-box.is-thinking .vcall-orb {
+  background: linear-gradient(145deg, #a3c0ff, #2463ff);
+  box-shadow: 0 0 38px rgba(163, 192, 255, 0.42);
+  animation: vcallThinkPulse 1.3s ease-in-out infinite;
+}
+.vcall-orb-box.is-thinking .vcall-orbit {
+  opacity: 1;
+  animation: vcallSpin 1.35s linear infinite;
+}
+
+.vcall-orb-box.is-speaking .vcall-orb {
+  background: linear-gradient(145deg, #4b8bff, #00dcc0);
+  box-shadow:
+    0 0 56px rgba(36, 99, 255, 0.72),
+    0 0 28px rgba(0, 220, 192, 0.52);
+  animation: vcallSpeakPulse 0.95s ease-in-out infinite;
+}
+.vcall-orb-box.is-speaking .vcall-ring-1 {
+  border-color: rgba(75, 139, 255, 0.65);
+  animation: vcallRipple 1.25s ease-out infinite;
+}
+.vcall-orb-box.is-speaking .vcall-ring-2 {
+  border-color: rgba(0, 220, 192, 0.45);
+  animation: vcallRipple 1.25s ease-out 0.55s infinite;
+}
+
+.vcall-status {
+  text-align: center;
+  max-width: 340px;
+}
+
+.vcall-caller {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(143, 173, 255, 0.12);
+  color: var(--blue-d);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.vcall-status h3 {
+  margin: 0;
+  font-size: 1.35rem;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.vcall-caption {
+  margin: 6px 0 0;
+  color: var(--body);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  min-height: 2.6em;
+}
+
+.vcall-preview-states {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.vcall-preview-states .chip {
+  margin: 0;
+  min-height: 34px;
+  padding: 4px 12px;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+
+.vcall-preview-states .chip.on {
+  border-color: var(--teal);
+  background: rgba(0, 220, 192, 0.16);
+  color: var(--ink);
+}
+
+.vcall-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  padding-top: 6px;
+}
+
+.vcall-ctrl,
+.vcall-end {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 15px;
+  border-radius: 99px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 0.15s ease,
+    border-color 0.2s ease,
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.vcall-ctrl {
+  border: 1.5px solid var(--line);
+  background: rgba(143, 173, 255, 0.1);
+  color: var(--ink);
+}
+
+.vcall-ctrl:hover {
+  border-color: var(--blue-d);
+  background: rgba(143, 173, 255, 0.18);
+}
+
+.vcall-ctrl.muted {
+  border-color: rgba(255, 125, 140, 0.45);
+  background: rgba(255, 92, 114, 0.16);
+  color: #ffb8c0;
+}
+
+.vcall-end {
+  border: 1.5px solid rgba(255, 92, 114, 0.65);
+  background: linear-gradient(135deg, #e53953, #c62845);
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(229, 57, 83, 0.35);
+}
+
+.vcall-end:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, #f04862, #d42f4d);
+}
+
+@keyframes vcallFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vcallLiveDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes vcallConnectPulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+@keyframes vcallListenBreathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045);
+  }
+}
+
+@keyframes vcallThinkPulse {
+  0%,
+  100% {
+    transform: scale(0.98);
+  }
+  50% {
+    transform: scale(1.02);
+  }
+}
+
+@keyframes vcallSpeakPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.07);
+  }
+  70% {
+    transform: scale(1.02);
+  }
+}
+
+@keyframes vcallRipple {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes vcallSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .vcall-backdrop {
+    padding: 12px;
+  }
+  .vcall-form {
+    padding: 20px 18px 22px;
+  }
+  .vcall-stage {
+    padding: 18px 16px 22px;
+    gap: 14px;
+  }
+  .vcall-orb-box {
+    width: 216px;
+    height: 216px;
+  }
+  .vcall-orb {
+    width: 116px;
+    height: 116px;
+  }
+  .vcall-phone-row {
+    grid-template-columns: 108px 1fr;
+  }
+  .vcall-ctrl,
+  .vcall-end {
+    min-height: 42px;
+    padding: 0 13px;
+    font-size: 0.86rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vcall-backdrop,
+  .vcall-timer i,
+  .vcall-orb-box .vcall-orb,
+  .vcall-orb-box .vcall-ring,
+  .vcall-orb-box .vcall-orbit {
+    animation: none !important;
+  }
+}
+
