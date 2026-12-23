@@ -1,0 +1,15 @@
+[Unit]
+Description=RIA Realtime Voice Agent (LiveKit + OpenAI + Smallest AI)
+After=network-online.target livekit-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ria-voice-agent/agent
+EnvironmentFile=/opt/ria-voice-agent/agent/.env
+ExecStart=/opt/ria-voice-agent/.venv/bin/python agent.py start
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

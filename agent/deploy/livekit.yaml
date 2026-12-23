@@ -1,0 +1,18 @@
+# LiveKit Server config for VM 34.47.147.126
+# Save as /etc/livekit/livekit.yaml and replace `<LIVEKIT_API_SECRET>` with your secret.
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  node_ip: 34.47.147.126
+  use_external_ip: true
+
+keys:
+  RIA_LIVEKIT_KEY: "<LIVEKIT_API_SECRET>"
+
+logging:
+  level: info

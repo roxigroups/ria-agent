@@ -5422,6 +5422,27 @@ option {
   min-height: 2.6em;
 }
 
+.vcall-caption.is-error {
+  color: #ff9aa6;
+}
+
+.vcall-modal.is-error {
+  border-color: rgba(255, 125, 140, 0.45);
+}
+
+.vcall-orb-box.is-error .vcall-orb {
+  background: linear-gradient(145deg, #ff7d8c, #c62845);
+  box-shadow: 0 0 32px rgba(229, 57, 83, 0.35);
+}
+
+.vcall-unlock-audio {
+  cursor: pointer;
+  margin: 0;
+  border-color: var(--teal);
+  background: rgba(0, 220, 192, 0.16);
+  color: var(--ink);
+}
+
 .vcall-preview-states {
   display: flex;
   flex-wrap: wrap;

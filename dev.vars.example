@@ -1,0 +1,5 @@
+# Copy this file to `.dev.vars` (gitignored) for local `npx wrangler dev` testing.
+# In production, store these with `npx wrangler secret put <NAME>`.
+LIVEKIT_URL=wss://lk.riaaiagent.com
+LIVEKIT_API_KEY=RIA_LIVEKIT_KEY
+LIVEKIT_API_SECRET=replace_with_livekit_api_secret

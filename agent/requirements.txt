@@ -1,0 +1,5 @@
+livekit-agents>=1.0,<2.0
+livekit-plugins-openai
+livekit-plugins-smallestai
+livekit-plugins-silero
+python-dotenv

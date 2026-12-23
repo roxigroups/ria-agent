@@ -65,11 +65,19 @@ export function formatCallDuration(seconds) {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+export function createTrackAudioMeter(track) {
+  if (!track) return null;
+  return createMicAudioMeter(new MediaStream([track]));
+}
+
 export function createMicAudioMeter(stream) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx || !stream) return null;
 
   const ctx = new AudioCtx();
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
   const source = ctx.createMediaStreamSource(stream);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 128;

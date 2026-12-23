@@ -1,0 +1,8 @@
+# TLS reverse proxy for browsers (wss://) -> local LiveKit server (127.0.0.1:7880)
+# Matches Worker secret LIVEKIT_URL=wss://34-47-147-126.sslip.io (zero DNS changes needed).
+# If you later point lk.riaaiagent.com -> 34.47.147.126, switch this block and run:
+#   npx wrangler secret put LIVEKIT_URL
+
+34-47-147-126.sslip.io {
+    reverse_proxy 127.0.0.1:7880
+}

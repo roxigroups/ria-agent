@@ -1,9 +1,10 @@
+import { Room, RoomEvent, Track } from "livekit-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { COUNTRIES, DEFAULT_COUNTRY, findCountryByDial } from "../data/countries.js";
 import { trackEvent } from "../utils/analytics.js";
 import { assetUrl } from "../utils/assets.js";
 import {
-  createMicAudioMeter,
+  createTrackAudioMeter,
   formatCallDuration,
   loadSavedVisitor,
   saveVisitor,
@@ -12,11 +13,15 @@ import {
 import { prefersReducedMotion, resizeCanvasToDisplay } from "../utils/canvas.js";
 import { Icon } from "./Icon.jsx";
 
+const AGENT_JOIN_TIMEOUT_MS = 20000;
+const MAX_CALL_SECONDS = 5 * 60;
+
 const STATE_LABELS = {
   connecting: "Connecting to RIA…",
   listening: "Listening… speak anytime",
   thinking: "RIA is thinking…",
   speaking: "RIA is speaking",
+  error: "Connection issue",
 };
 
 const STATE_BADGES = {
@@ -24,12 +29,26 @@ const STATE_BADGES = {
   listening: "Listening",
   thinking: "Thinking",
   speaking: "Speaking",
+  error: "Disconnected",
 };
+
+function mapAgentState(rawState) {
+  switch (rawState) {
+    case "listening":
+    case "thinking":
+    case "speaking":
+      return rawState;
+    case "initializing":
+    case "idle":
+    default:
+      return "connecting";
+  }
+}
 
 export function RiaVoiceCallModal() {
   const [open, setOpen] = useState(false);
   const [stage, setStage] = useState("form"); // "form" | "call"
-  const [agentState, setAgentState] = useState("connecting"); // "connecting" | "listening" | "thinking" | "speaking"
+  const [agentState, setAgentState] = useState("connecting"); // "connecting" | "listening" | "thinking" | "speaking" | "error"
 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -39,45 +58,72 @@ export function RiaVoiceCallModal() {
 
   const [micMuted, setMicMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
-  const [micStatus, setMicStatus] = useState("");
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [caption, setCaption] = useState("");
+  const [callError, setCallError] = useState("");
   const [elapsed, setElapsed] = useState(0);
 
   const fabRef = useRef(null);
   const nameInputRef = useRef(null);
   const canvasRef = useRef(null);
-  const streamRef = useRef(null);
-  const meterRef = useRef(null);
-  const connectTimerRef = useRef(null);
+  const remoteAudioRef = useRef(null);
+
+  const roomRef = useRef(null);
+  const micMeterRef = useRef(null);
+  const agentMeterRef = useRef(null);
+  const agentJoinTimerRef = useRef(null);
+  const agentJoinedRef = useRef(false);
+  const intentionalCloseRef = useRef(false);
+  const lastSubmittedVisitorRef = useRef(null);
 
   const stateRef = useRef({
     agentState: "connecting",
     micMuted: false,
+    speakerMuted: false,
   });
 
   useEffect(() => {
-    stateRef.current = { agentState, micMuted };
-  }, [agentState, micMuted]);
+    stateRef.current = { agentState, micMuted, speakerMuted };
+  }, [agentState, micMuted, speakerMuted]);
 
-  const stopMedia = useCallback(() => {
-    clearTimeout(connectTimerRef.current);
-    meterRef.current?.destroy();
-    meterRef.current = null;
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+  const stopSession = useCallback(async () => {
+    intentionalCloseRef.current = true;
+    clearTimeout(agentJoinTimerRef.current);
+    agentJoinedRef.current = false;
+
+    micMeterRef.current?.destroy();
+    micMeterRef.current = null;
+    agentMeterRef.current?.destroy();
+    agentMeterRef.current = null;
+
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+
+    const activeRoom = roomRef.current;
+    roomRef.current = null;
+    if (activeRoom) {
+      try {
+        await activeRoom.disconnect(true);
+      } catch {
+        // Ignore disconnect errors
+      }
     }
   }, []);
 
   const closeModal = useCallback(() => {
-    stopMedia();
+    stopSession();
     setOpen(false);
     setStage("form");
     setAgentState("connecting");
     setElapsed(0);
     setMicMuted(false);
-    setMicStatus("");
+    setSpeakerMuted(false);
+    setAudioBlocked(false);
+    setCaption("");
+    setCallError("");
     fabRef.current?.focus();
-  }, [stopMedia]);
+  }, [stopSession]);
 
   // Listen for global "ria:open" events from TalkToRiaButton instances
   useEffect(() => {
@@ -101,7 +147,7 @@ export function RiaVoiceCallModal() {
     }
   }, []);
 
-  // Focus first field when opening form; clean up on Escape
+  // Focus first field when opening form; close cleanly on Escape
   useEffect(() => {
     if (!open) return;
     if (stage === "form") {
@@ -116,16 +162,33 @@ export function RiaVoiceCallModal() {
     return () => removeEventListener("keydown", onKeyDown);
   }, [open, stage, closeModal]);
 
-  // Cleanup media on unmount
-  useEffect(() => () => stopMedia(), [stopMedia]);
+  // Cleanup active room on unmount
+  useEffect(() => () => void stopSession(), [stopSession]);
 
-  // Call duration timer while on live call screen
+  // Call duration timer + 5-minute session cap
   useEffect(() => {
-    if (!open || stage !== "call") return;
+    if (!open || stage !== "call" || agentState === "error") return;
     setElapsed(0);
-    const id = setInterval(() => setElapsed((prev) => prev + 1), 1000);
+    const id = setInterval(() => {
+      setElapsed((prev) => {
+        const next = prev + 1;
+        if (next >= MAX_CALL_SECONDS) {
+          stopSession();
+          setCallError("Demo calls are limited to 5 minutes. Start a new call anytime.");
+          setAgentState("error");
+        }
+        return next;
+      });
+    }, 1000);
     return () => clearInterval(id);
-  }, [open, stage]);
+  }, [open, stage, agentState, stopSession]);
+
+  // Sync speaker mute to attached remote audio element
+  useEffect(() => {
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = speakerMuted;
+    }
+  }, [speakerMuted]);
 
   // 60fps real-time audio-reactive canvas around the circular AI agent orb
   useEffect(() => {
@@ -150,35 +213,41 @@ export function RiaVoiceCallModal() {
       const cy = h / 2;
       const baseR = Math.min(w, h) * 0.285;
 
-      const { agentState: curState, micMuted: muted } = stateRef.current;
+      const {
+        agentState: curState,
+        micMuted: isMicMuted,
+        speakerMuted: isSpkMuted,
+      } = stateRef.current;
 
-      // Measure real microphone energy when listening & unmuted
       let targetLevel = 0.08;
       if (curState === "listening") {
-        const liveMic = !muted && meterRef.current ? meterRef.current.getLevel() : 0;
-        targetLevel = Math.max(0.14, liveMic * 1.15);
+        const liveMic =
+          !isMicMuted && micMeterRef.current ? micMeterRef.current.getLevel() : 0;
+        targetLevel = Math.max(0.12, liveMic * 1.25);
       } else if (curState === "speaking") {
-        // Organic speaking cadence envelope for frontend preview / playback
-        const syllable =
-          0.45 +
-          0.3 * Math.sin(t * 6.4) +
-          0.2 * Math.sin(t * 11.7 + 1.2) +
-          0.12 * Math.cos(t * 17.3);
-        targetLevel = Math.max(0.25, Math.min(1, syllable));
+        const liveAgent =
+          !isSpkMuted && agentMeterRef.current ? agentMeterRef.current.getLevel() : 0;
+        if (liveAgent > 0.02) {
+          targetLevel = Math.max(0.22, liveAgent * 1.35);
+        } else {
+          targetLevel = 0.28 + 0.14 * Math.sin(t * 7.2);
+        }
       } else if (curState === "thinking") {
-        targetLevel = 0.24 + 0.08 * Math.sin(t * 3.5);
+        targetLevel = 0.22 + 0.08 * Math.sin(t * 3.5);
+      } else if (curState === "error") {
+        targetLevel = 0.05;
       } else {
         targetLevel = 0.14 + 0.05 * Math.sin(t * 2.4);
       }
 
-      smoothedLevel += (targetLevel - smoothedLevel) * 0.16;
-      speakMix += ((curState === "speaking" ? 1 : 0) - speakMix) * 0.1;
-      listenMix += ((curState === "listening" ? 1 : 0) - listenMix) * 0.1;
-      thinkMix += ((curState === "thinking" ? 1 : 0) - thinkMix) * 0.1;
+      smoothedLevel += (targetLevel - smoothedLevel) * 0.18;
+      speakMix += ((curState === "speaking" ? 1 : 0) - speakMix) * 0.12;
+      listenMix += ((curState === "listening" ? 1 : 0) - listenMix) * 0.12;
+      thinkMix += ((curState === "thinking" ? 1 : 0) - thinkMix) * 0.12;
 
       ctx.clearRect(0, 0, w, h);
 
-      // 1. Listening state: expanding concentric ripple rings reacting to mic amplitude
+      // 1. Listening concentric ripples reacting to mic energy
       if (listenMix > 0.02) {
         for (let rIdx = 0; rIdx < 3; rIdx++) {
           const phase = (t * 0.72 + rIdx / 3) % 1;
@@ -192,7 +261,7 @@ export function RiaVoiceCallModal() {
         }
       }
 
-      // 2. Thinking state: rotating luminous orbital arc
+      // 2. Thinking orbital ring
       if (thinkMix > 0.02) {
         ctx.save();
         ctx.translate(cx, cy);
@@ -210,7 +279,7 @@ export function RiaVoiceCallModal() {
         ctx.restore();
       }
 
-      // 3. Radial audio equalizer bars around the circular AI agent orb
+      // 3. Radial audio equalizer bars driven by live mic or remote agent speech
       const barCount = 72;
       ctx.save();
       ctx.translate(cx, cy);
@@ -227,7 +296,7 @@ export function RiaVoiceCallModal() {
           (0.04 + wave * smoothedLevel * (0.28 + speakMix * 0.34 + listenMix * 0.18)) *
           baseR;
 
-        const rCol = Math.round(36 * (1 - listenMix) + 0 * listenMix);
+        const rCol = Math.round(36 * (1 - listenMix));
         const gCol = Math.round(130 + 90 * listenMix + 40 * Math.sin(angle));
         const bCol = Math.round(255 - 45 * listenMix);
         const alpha = 0.28 + 0.68 * smoothedLevel * wave;
@@ -252,7 +321,188 @@ export function RiaVoiceCallModal() {
     return () => cancelAnimationFrame(rafId);
   }, [open, stage]);
 
-  const startVoicePreview = async (e) => {
+  const connectWithVisitor = useCallback(
+    async (visitor) => {
+      await stopSession();
+      intentionalCloseRef.current = false;
+      lastSubmittedVisitorRef.current = visitor;
+
+      setVisitorName(visitor.name);
+      setStage("call");
+      setAgentState("connecting");
+      setMicMuted(false);
+      setSpeakerMuted(false);
+      setAudioBlocked(false);
+      setCaption("");
+      setCallError("");
+
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+      });
+      roomRef.current = room;
+
+      const markAgentPresent = (participant) => {
+        if (!participant || participant.isLocal) return;
+        agentJoinedRef.current = true;
+        clearTimeout(agentJoinTimerRef.current);
+        const lkState = participant.attributes?.["lk.agent.state"];
+        setAgentState(lkState ? mapAgentState(lkState) : "listening");
+      };
+
+      room.on(RoomEvent.ParticipantConnected, markAgentPresent);
+
+      room.on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
+        if (!participant || participant.isLocal) return;
+        agentJoinedRef.current = true;
+        clearTimeout(agentJoinTimerRef.current);
+        if ("lk.agent.state" in changed) {
+          setAgentState(mapAgentState(changed["lk.agent.state"]));
+        }
+      });
+
+      room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        if (!agentJoinedRef.current) return;
+        const remoteSpeaking = speakers.some((p) => !p.isLocal);
+        const localSpeaking = speakers.some((p) => p.isLocal);
+        setAgentState((prev) => {
+          if (prev === "error" || prev === "connecting") return prev;
+          if (remoteSpeaking) return "speaking";
+          if (prev === "speaking" && !remoteSpeaking) return "listening";
+          if (localSpeaking && prev === "thinking") return "listening";
+          return prev;
+        });
+      });
+
+      room.on(RoomEvent.TrackSubscribed, (track, _pub, participant) => {
+        markAgentPresent(participant);
+        if (track.kind === Track.Kind.Audio) {
+          if (remoteAudioRef.current) {
+            track.attach(remoteAudioRef.current);
+            remoteAudioRef.current.muted = stateRef.current.speakerMuted;
+          }
+          agentMeterRef.current?.destroy();
+          agentMeterRef.current = createTrackAudioMeter(track.mediaStreamTrack);
+        }
+      });
+
+      room.on(RoomEvent.TrackUnsubscribed, (track) => {
+        if (track.kind === Track.Kind.Audio) {
+          track.detach();
+          agentMeterRef.current?.destroy();
+          agentMeterRef.current = null;
+        }
+      });
+
+      room.on(RoomEvent.LocalTrackPublished, (publication) => {
+        if (publication.kind === Track.Kind.Audio && publication.track?.mediaStreamTrack) {
+          micMeterRef.current?.destroy();
+          micMeterRef.current = createTrackAudioMeter(
+            publication.track.mediaStreamTrack,
+          );
+        }
+      });
+
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        setAudioBlocked(!room.canPlaybackAudio);
+      });
+
+      room.on(RoomEvent.TranscriptionReceived, (segments) => {
+        const text = segments
+          .map((seg) => seg.text?.trim())
+          .filter(Boolean)
+          .join(" ");
+        if (text) setCaption(text);
+      });
+
+      try {
+        room.registerTextStreamHandler("lk.transcription", async (reader) => {
+          try {
+            const text = await reader.readAll();
+            if (text?.trim()) setCaption(text.trim());
+          } catch {
+            // Ignore interrupted transcription stream
+          }
+        });
+      } catch {
+        // Ignore if handler registration is unsupported
+      }
+
+      room.on(RoomEvent.MediaDevicesError, () => {
+        setCallError(
+          "Microphone access is blocked. Allow microphone permission in your browser settings and try again.",
+        );
+        setAgentState("error");
+      });
+
+      room.on(RoomEvent.Disconnected, () => {
+        clearTimeout(agentJoinTimerRef.current);
+        if (!intentionalCloseRef.current) {
+          setCallError("The voice call disconnected. Please try calling again.");
+          setAgentState("error");
+        }
+      });
+
+      try {
+        const res = await fetch("/api/voice/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: visitor.name,
+            phone: visitor.phone,
+            dialCode: visitor.dialCode,
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.token || !data?.url) {
+          throw new Error(data?.error || "Could not start voice call.");
+        }
+
+        await room.connect(data.url, data.token);
+        await room.startAudio().catch(() => {});
+        setAudioBlocked(!room.canPlaybackAudio);
+
+        await room.localParticipant.setMicrophoneEnabled(true, {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        });
+
+        // Attach local mic meter immediately if published synchronously
+        const micPub = [...room.localParticipant.audioTrackPublications.values()][0];
+        if (micPub?.track?.mediaStreamTrack) {
+          micMeterRef.current?.destroy();
+          micMeterRef.current = createTrackAudioMeter(micPub.track.mediaStreamTrack);
+        }
+
+        // Handle an agent that already joined before our TrackSubscribed listener fired
+        room.remoteParticipants.forEach((participant) => markAgentPresent(participant));
+
+        agentJoinTimerRef.current = setTimeout(() => {
+          if (!agentJoinedRef.current && roomRef.current === room) {
+            setCallError("RIA didn't pick up yet. Please try again in a moment.");
+            setAgentState("error");
+            void stopSession();
+          }
+        }, AGENT_JOIN_TIMEOUT_MS);
+
+        trackEvent("voice_call_connected");
+      } catch (err) {
+        if (!intentionalCloseRef.current) {
+          setCallError(
+            err instanceof Error ? err.message : "Could not connect to RIA.",
+          );
+          setAgentState("error");
+        }
+        await stopSession();
+        intentionalCloseRef.current = false;
+      }
+    },
+    [stopSession],
+  );
+
+  const startLiveCall = async (e) => {
     e.preventDefault();
     const { visitor, error } = validateCallVisitor(name, phone, dialCode);
     if (error) {
@@ -262,52 +512,46 @@ export function RiaVoiceCallModal() {
 
     setFormError("");
     saveVisitor(visitor);
-    setVisitorName(visitor.name);
-    setStage("call");
-    setAgentState("connecting");
-    setMicMuted(false);
-    setMicStatus("");
-
-    // Request browser microphone so the listening orb reacts to real user voice
-    if (navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        streamRef.current = stream;
-        meterRef.current = createMicAudioMeter(stream);
-      } catch {
-        setMicStatus(
-          "Microphone access was not granted — showing visual preview mode.",
-        );
-      }
-    }
-
-    connectTimerRef.current = setTimeout(() => {
-      setAgentState("listening");
-    }, 900);
+    await connectWithVisitor(visitor);
   };
 
-  const toggleMic = () => {
+  const toggleMic = async () => {
     const nextMuted = !micMuted;
     setMicMuted(nextMuted);
-    if (streamRef.current) {
-      streamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !nextMuted;
-      });
+    const room = roomRef.current;
+    if (room) {
+      try {
+        await room.localParticipant.setMicrophoneEnabled(!nextMuted, {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        });
+      } catch {
+        // Ignore toggle errors if room is disconnecting
+      }
+    }
+  };
+
+  const unlockAudio = async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await room.startAudio();
+      setAudioBlocked(!room.canPlaybackAudio);
+    } catch {
+      // Ignore user gesture failures
     }
   };
 
   const backToForm = () => {
-    stopMedia();
+    stopSession();
     setStage("form");
     setAgentState("connecting");
     setMicMuted(false);
-    setMicStatus("");
+    setSpeakerMuted(false);
+    setAudioBlocked(false);
+    setCaption("");
+    setCallError("");
   };
 
   const activeCountry = findCountryByDial(dialCode);
@@ -369,7 +613,7 @@ export function RiaVoiceCallModal() {
               </div>
 
               <div className="vcall-head-right">
-                {stage === "call" && (
+                {stage === "call" && agentState !== "error" && (
                   <span className="vcall-timer" aria-label="Call duration">
                     <i aria-hidden="true" />
                     {formatCallDuration(elapsed)}
@@ -386,12 +630,10 @@ export function RiaVoiceCallModal() {
               </div>
             </header>
 
+            <audio ref={remoteAudioRef} autoPlay playsInline hidden />
+
             {stage === "form" ? (
-              <form
-                className="vcall-form"
-                onSubmit={startVoicePreview}
-                noValidate
-              >
+              <form className="vcall-form" onSubmit={startLiveCall} noValidate>
                 <div className="vcall-form-orb" aria-hidden="true">
                   <img
                     src={assetUrl("/images/ria-avatar.webp")}
@@ -493,65 +735,73 @@ export function RiaVoiceCallModal() {
                     <span className="vcall-caller">Hi, {visitorName}</span>
                   )}
                   <h3>{STATE_LABELS[agentState]}</h3>
-                  <p className="vcall-caption">
-                    {micStatus ||
+                  <p className={`vcall-caption ${callError ? "is-error" : ""}`}>
+                    {callError ||
+                      caption ||
                       (agentState === "listening"
-                        ? "Speak into your microphone to see live audio response."
+                        ? "Speak clearly — RIA is listening."
                         : agentState === "speaking"
-                          ? "Real-time AI speaking waveform active."
+                          ? "Real-time AI voice active."
                           : agentState === "thinking"
-                            ? "Processing your request…"
-                            : "Setting up your audio channel…")}
+                            ? "Thinking of a response…"
+                            : "Connecting your encrypted voice channel…")}
                   </p>
                 </div>
 
-                <div
-                  className="vcall-preview-states"
-                  role="group"
-                  aria-label="Preview agent states"
-                >
-                  {["listening", "thinking", "speaking"].map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      className={`chip ${agentState === st ? "on" : ""}`}
-                      aria-pressed={agentState === st}
-                      onClick={() => setAgentState(st)}
-                    >
-                      {STATE_BADGES[st]}
-                    </button>
-                  ))}
-                </div>
+                {audioBlocked && agentState !== "error" && (
+                  <button
+                    type="button"
+                    className="chip on vcall-unlock-audio"
+                    onClick={unlockAudio}
+                  >
+                    Tap to enable call audio
+                  </button>
+                )}
 
                 <div className="vcall-controls">
-                  <button
-                    type="button"
-                    className={`vcall-ctrl ${micMuted ? "muted" : ""}`}
-                    aria-pressed={micMuted}
-                    aria-label={
-                      micMuted ? "Unmute microphone" : "Mute microphone"
-                    }
-                    onClick={toggleMic}
-                  >
-                    <Icon name={micMuted ? "micOff" : "mic"} size={20} />
-                    <span>{micMuted ? "Muted" : "Mic"}</span>
-                  </button>
+                  {agentState === "error" && lastSubmittedVisitorRef.current ? (
+                    <button
+                      type="button"
+                      className="btn solid"
+                      onClick={() =>
+                        void connectWithVisitor(lastSubmittedVisitorRef.current)
+                      }
+                    >
+                      <Icon name="phone" size={18} />
+                      Reconnect
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={`vcall-ctrl ${micMuted ? "muted" : ""}`}
+                        aria-pressed={micMuted}
+                        aria-label={
+                          micMuted ? "Unmute microphone" : "Mute microphone"
+                        }
+                        onClick={() => void toggleMic()}
+                      >
+                        <Icon name={micMuted ? "micOff" : "mic"} size={20} />
+                        <span>{micMuted ? "Muted" : "Mic"}</span>
+                      </button>
 
-                  <button
-                    type="button"
-                    className={`vcall-ctrl ${speakerMuted ? "muted" : ""}`}
-                    aria-pressed={speakerMuted}
-                    aria-label={
-                      speakerMuted ? "Unmute speaker" : "Mute speaker"
-                    }
-                    onClick={() => setSpeakerMuted(!speakerMuted)}
-                  >
-                    <Icon
-                      name={speakerMuted ? "soundOff" : "sound"}
-                      size={20}
-                    />
-                    <span>{speakerMuted ? "Audio off" : "Audio"}</span>
-                  </button>
+                      <button
+                        type="button"
+                        className={`vcall-ctrl ${speakerMuted ? "muted" : ""}`}
+                        aria-pressed={speakerMuted}
+                        aria-label={
+                          speakerMuted ? "Unmute speaker" : "Mute speaker"
+                        }
+                        onClick={() => setSpeakerMuted(!speakerMuted)}
+                      >
+                        <Icon
+                          name={speakerMuted ? "soundOff" : "sound"}
+                          size={20}
+                        />
+                        <span>{speakerMuted ? "Audio off" : "Audio"}</span>
+                      </button>
+                    </>
+                  )}
 
                   <button
                     type="button"
