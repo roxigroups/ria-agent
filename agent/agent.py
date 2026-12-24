@@ -40,15 +40,18 @@ logger.setLevel(logging.INFO)
 IST = timezone(timedelta(hours=5, minutes=30))
 LOG_DIR = Path(os.getenv("CALL_LOG_DIR", os.path.join(os.path.dirname(__file__), "logs")))
 
-# Keep Whisper prompt strictly to short domain keywords so noise never echoes prose
-STT_PROMPT = "RIA, Roxy, Tally, Zoho Books, Busy, WhatsApp."
+# Bias Whisper toward Devanagari Hindi & English business terms (never Urdu/Arabic script)
+STT_PROMPT = "नमस्ते, हाँ, कलेक्शन, मार्केटिंग, ऑर्डर, पेमेंट, RIA, Roxy, Tally, Zoho Books, Busy, WhatsApp."
 
 STT_PROMPT_LEAKS = (
     "indian and global business voice conversation",
     "common erp terms",
     "common terms: ria, roxy, tally",
     "ria, roxy, tally, zoho books, busy, whatsapp",
+    "नमस्ते, हाँ, कलेक्शन, मार्केटिंग",
 )
+
+URDU_SCRIPT_RE = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]")
 
 STT_HALLUCINATION_BLACKLIST = {
     "धन्यवाद",
@@ -102,6 +105,12 @@ GREETING_NAME_FORMS = {
     "hi": ("नमस्ते,", "नमस्ते {name} जी,"),
 }
 
+DEMO_EXIT_CLAUSE = (
+    " IMPORTANT: If the visitor asks about RIA itself (pricing, subscription cost, plans, trial, "
+    "integrations, or booking a team call) OR says 'stop the demo', they left the role-play — "
+    "IMMEDIATELY call `end_agent_demo` with outcome 'STOPPED' and answer as RIA's advisor."
+)
+
 AGENT_DEMO_CONFIGS = {
     "collection": {
         "label": "Collection Agent",
@@ -113,8 +122,8 @@ AGENT_DEMO_CONFIGS = {
             "LIVE COLLECTION DEMO IN PROGRESS. You are RIA's Collection Agent calling a retailer "
             "on behalf of {company}; the visitor is playing the retailer. {context}. "
             "Stay in character in 1-2 short spoken sentences, be polite and firm, and steer toward a "
-            "clear payment outcome (payment date, partial payment, already paid, dispute, or callback). "
-            "If the visitor steps out of role or asks to stop, call `end_agent_demo` with outcome STOPPED."
+            "clear payment outcome (payment date, partial payment, already paid, dispute, or callback)."
+            + DEMO_EXIT_CLAUSE
         ),
     },
     "marketing": {
@@ -127,7 +136,7 @@ AGENT_DEMO_CONFIGS = {
             "LIVE MARKETING DEMO IN PROGRESS. You are RIA's Marketing Agent calling a business lead "
             "on behalf of {company}; the visitor is playing the prospect. {context}. "
             "Stay in character in 1-2 short spoken sentences, qualify interest/quantity/callback time, "
-            "and never invent extra pricing. If the visitor stops the demo, call `end_agent_demo` with outcome STOPPED."
+            "and never invent extra pricing." + DEMO_EXIT_CLAUSE
         ),
     },
     "ordering": {
@@ -140,7 +149,7 @@ AGENT_DEMO_CONFIGS = {
             "LIVE ORDERING DEMO IN PROGRESS. You are RIA's Ordering Agent speaking with a regular retailer "
             "for {company}; {context}. Stay in character in 1-2 short spoken sentences, capture product names "
             "and quantities clearly, repeat back to confirm the picklist order, and steer to order confirmation "
-            "or callback. If the visitor stops the demo, call `end_agent_demo` with outcome STOPPED."
+            "or callback." + DEMO_EXIT_CLAUSE
         ),
     },
 }
@@ -293,8 +302,14 @@ class RiaVoiceAgent(Agent):
     ) -> str:
         """Start a live voice role-play for RIA Collection, Marketing, or Ordering Agent."""
         chosen = agent_type if agent_type in AGENT_DEMO_CONFIGS else "collection"
+        cleaned_company = (company_name or "").strip()
+        if not cleaned_company or cleaned_company.lower() in (
+            (self._visitor_name or "").strip().lower(),
+            "ria",
+        ):
+            cleaned_company = "your company"
         self._demo_type = chosen
-        self._demo_company = company_name.strip() or "your company"
+        self._demo_company = cleaned_company
         self._demo_context = build_demo_context(chosen)
         cfg = AGENT_DEMO_CONFIGS[chosen]
         logger.info("Started %s demo for %s", chosen, self._demo_company)
@@ -359,6 +374,20 @@ class RiaVoiceAgent(Agent):
     ):
         chat_ctx = chat_ctx.copy()
         chat_ctx.truncate(max_items=int(os.getenv("LLM_MAX_CONTEXT_ITEMS", "12")))
+        user_texts = [
+            (getattr(m, "text_content", "") or "")
+            for m in chat_ctx.items
+            if getattr(m, "role", None) == "user"
+        ]
+        if any(URDU_SCRIPT_RE.search(t) for t in user_texts):
+            chat_ctx.add_message(
+                role="system",
+                content=(
+                    "SCRIPT GUARD: Speech-to-text transcribed the caller's Hindi words in Urdu/Arabic "
+                    "script. NEVER output Arabic or Urdu script. Reply strictly in Hindi Devanagari "
+                    "script (हिंदी), e.g., नमस्ते, बिल्कुल।"
+                ),
+            )
         if self._demo_company and self._demo_type in AGENT_DEMO_CONFIGS:
             cfg = AGENT_DEMO_CONFIGS[self._demo_type]
             chat_ctx.add_message(
@@ -440,14 +469,20 @@ async def entrypoint(ctx: JobContext) -> None:
             sample_rate=int(os.getenv("SMALLEST_TTS_SAMPLE_RATE", "24000")),
             speed=_env_float("SMALLEST_TTS_SPEED", 1.05),
         ),
-        turn_detection="vad",
-        min_endpointing_delay=_env_float("ENDPOINTING_MIN_DELAY", 0.85),
-        max_endpointing_delay=_env_float("ENDPOINTING_MAX_DELAY", 3.5),
+        turn_handling={
+            "turn_detection": "vad",
+            "endpointing": {
+                "min_delay": _env_float("ENDPOINTING_MIN_DELAY", 0.85),
+                "max_delay": _env_float("ENDPOINTING_MAX_DELAY", 3.5),
+            },
+            "interruption": {
+                "min_duration": _env_float("INTERRUPTION_MIN_DURATION", 0.55),
+                "min_words": int(os.getenv("INTERRUPTION_MIN_WORDS", "2")),
+                "false_interruption_timeout": _env_float("FALSE_INTERRUPTION_TIMEOUT", 2.0),
+                "resume_false_interruption": True,
+            },
+        },
         transcription_timeout=_env_float("TRANSCRIPTION_TIMEOUT", 2.5),
-        min_interruption_duration=_env_float("INTERRUPTION_MIN_DURATION", 0.55),
-        min_interruption_words=int(os.getenv("INTERRUPTION_MIN_WORDS", "2")),
-        false_interruption_timeout=_env_float("FALSE_INTERRUPTION_TIMEOUT", 2.0),
-        resume_false_interruption=True,
         aec_warmup_duration=_env_float("AEC_WARMUP_DURATION", 0.5),
     )
 
